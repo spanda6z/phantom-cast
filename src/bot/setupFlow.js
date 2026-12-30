@@ -161,3 +161,20 @@ function registerSetupFlow(bot, sessions, streamManager, solanaPay) {
       session.step = 'SELECTING_PLAN';
       const kb = new InlineKeyboard()
         .text('⏱ 3 Hours — 2 SOL', 'buy_3h').row()
+        .text('⏱ 6 Hours — 4 SOL', 'buy_6h').row()
+        .text('⏱ 12 Hours — 8 SOL', 'buy_12h').row()
+        .text('⏱ 24 Hours — 15 SOL', 'buy_24h').row()
+        .text('🎁 Claim 1 Minute Trial', 'claim_trial');
+      return ctx.reply('Select a package or test with the 1-minute trial:', { reply_markup: kb });
+    }
+    if (session.step === 'AWAITING_SWAP_KEY' && session.targetStreamId) {
+      db.updateStreamKey(session.targetStreamId, text);
+      streamManager.startStream(session.targetStreamId);
+      session.step = 'IDLE';
+      return ctx.reply('🔑 Key updated and stream resumed.');
+    }
+    return next();
+  });
+}
+
+module.exports = { registerSetupFlow };
