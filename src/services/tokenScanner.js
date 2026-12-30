@@ -48,14 +48,12 @@ async function scanPumpFunToken(ca) {
       apiCoin = res.data;
     }
   } catch (_) {
-    // Pump.fun frontend API can block or rate-limit VPS IPs
+    // Pump.fun API may block or throttle VPS IPs; check on-chain PDA next.
   }
 
   const onChainPump = await hasPumpBondingCurve(ca);
   if (!apiCoin && !onChainPump) {
-    return {
-      error: 'Not a verified Pump.fun token. DexScreener and non-Pump.fun tokens are blocked.',
-    };
+    return { error: 'Not a verified Pump.fun token. Non-Pump.fun tokens are rejected.' };
   }
 
   const complete = Boolean(apiCoin?.complete);
@@ -66,8 +64,8 @@ async function scanPumpFunToken(ca) {
     mcap: apiCoin?.usd_market_cap
       ? `$${Math.round(apiCoin.usd_market_cap).toLocaleString()}`
       : complete
-      ? 'Graduated (Pump.fun)'
-      : 'Bonding Curve',
+        ? 'Graduated (Pump.fun)'
+        : 'Bonding Curve',
     creator: apiCoin?.creator || 'Pump.fun Verified',
     status: complete ? 'Graduated' : 'Bonding Curve',
     bondingCurve: deriveBondingCurvePda(ca).toBase58(),
