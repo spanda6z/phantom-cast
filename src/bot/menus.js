@@ -37,7 +37,11 @@ async function sendMainMenu(ctx, isEdit = false) {
 }
 
 function registerInfoMenus(bot, sessions, db) {
-  bot.callbackQuery('back_main', async (ctx) => { await ctx.answerCallbackQuery(); await sendMainMenu(ctx, true); });
+  bot.callbackQuery('back_main', async (ctx) => {
+    await ctx.answerCallbackQuery();
+    await sendMainMenu(ctx, true);
+  });
+
   bot.callbackQuery('content_modes', async (ctx) => {
     await ctx.answerCallbackQuery();
     const kb = new InlineKeyboard().text('🚀 Launch Setup', 'start_setup').row().text('⬅️ Back', 'back_main');
@@ -47,6 +51,7 @@ function registerInfoMenus(bot, sessions, db) {
       reply_markup: kb,
     });
   });
+
   bot.callbackQuery('rtmps_guide', async (ctx) => {
     await ctx.answerCallbackQuery();
     const kb = new InlineKeyboard().text('🚀 Start Setup', 'start_setup').row().text('⬅️ Back', 'back_main');
@@ -56,20 +61,26 @@ function registerInfoMenus(bot, sessions, db) {
       reply_markup: kb,
     });
   });
+
   bot.callbackQuery('referral_info', async (ctx) => {
     await ctx.answerCallbackQuery();
-    const stats = db.getReferralStats(ctx.from.id);
+    const stats = await db.getReferralStats(ctx.from.id);
     const link = `https://t.me/${ctx.me.username}?start=ref_${ctx.from.id}`;
     const kb = new InlineKeyboard()
       .text('💳 Set Payout Wallet', 'set_ref_wallet')
       .text('💸 Claim SOL', 'claim_ref_sol').row()
       .text('⬅️ Back', 'back_main');
     await ctx.editMessageCaption({
-      caption: `💰 **Referral Program (15%)**\nLink: \`${link}\`\nClaimable: **${stats.claimableSol.toFixed(3)} SOL**\nWallet: ${stats.payoutWallet ? `\`${stats.payoutWallet}\`` : 'Not set'}`,
+      caption:
+        `💰 **Referral Program (15%)**\n` +
+        `Link: \`${link}\`\n` +
+        `Claimable: **${stats.claimableSol.toFixed(3)} SOL**\n` +
+        `Wallet: ${stats.payoutWallet ? `\`${stats.payoutWallet}\`` : 'Not set'}`,
       parse_mode: 'Markdown',
       reply_markup: kb,
     });
   });
+
   bot.callbackQuery('set_ref_wallet', async (ctx) => {
     await ctx.answerCallbackQuery();
     sessions.set(ctx.from.id, { step: 'AWAITING_REF_WALLET' });
