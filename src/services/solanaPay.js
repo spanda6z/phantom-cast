@@ -11,12 +11,22 @@ class SolanaPayService {
     this.bot = bot;
     this.streamManager = streamManager;
     this.connection = new Connection(config.SOLANA_RPC, 'confirmed');
+    this.fallbackConnection = new Connection(config.SOLANA_RPC_FALLBACK, 'confirmed');
     this.treasuryPubkey = new PublicKey(config.TREASURY_WALLET);
     this.isPolling = false;
+    this.pollTimer = null;
+  }
+
+  resolveTier(tierKey) {
+    if (tierKey === 'extend_3h') {
+      return { key: 'extend_3h', hours: 3, sol: config.PRICING_TIERS['3h'].sol };
+    }
+    return config.PRICING_TIERS[tierKey];
   }
 
   createPaymentInvoice({ userId, streamId, tierKey }) {
-    const tier = config.PRICING_TIERS[tierKey];
+    const tier = this.resolveTier(tierKey);
+    if (!tier) throw new Error(`Unknown pricing tier: ${tierKey}`);
     const kp = Keypair.generate();
     return db.createInvoice({
       userId,
@@ -29,8 +39,24 @@ class SolanaPayService {
     });
   }
 
+  async getBalanceWithFallback(pubkey) {
+    try {
+      return await this.connection.getBalance(pubkey);
+    } catch (_) {
+      return this.fallbackConnection.getBalance(pubkey);
+    }
+  }
+
   startPoller() {
-    setInterval(() => this.checkAllPendingInvoices(), 5000);
+    if (this.pollTimer) return;
+    this.pollTimer = setInterval(() => this.checkAllPendingInvoices(), 5000);
+  }
+
+  stopPoller() {
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
   }
 
   async checkAllPendingInvoices() {
@@ -40,21 +66,49 @@ class SolanaPayService {
       const nowSec = Math.floor(Date.now() / 1000);
       for (const inv of db.getPendingInvoices()) {
         const pubkey = new PublicKey(inv.deposit_pubkey);
-        const receivedSol = (await this.connection.getBalance(pubkey)) / LAMPORTS_PER_SOL;
+        const receivedSol = (await this.getBalanceWithFallback(pubkey)) / LAMPORTS_PER_SOL;
+
         if (receivedSol >= inv.amount_sol - 0.0001) {
           const sigs = await this.connection.getSignaturesForAddress(pubkey, { limit: 1 });
           db.markInvoicePaid(inv.id, receivedSol, sigs[0]?.signature || `paid_${inv.id}_${Date.now()}`);
+
           const ref = db.creditReferral(inv.user_id, inv.id, inv.amount_sol, config.REFERRAL_PERCENT);
           if (ref) {
-            this.bot.api.sendMessage(ref.referrerId, `💸 Earned **+${ref.commission.toFixed(3)} SOL** referral credit!`, { parse_mode: 'Markdown' }).catch(() => {});
+            this.bot.api.sendMessage(
+              ref.referrerId,
+              `💸 Earned **+${ref.commission.toFixed(3)} SOL** referral credit!`,
+              { parse_mode: 'Markdown' }
+            ).catch(() => {});
           }
+
           const stream = db.getStreamById(inv.stream_id);
-          await this.bot.api.sendMessage(inv.user_id, `✅ Payment confirmed (${inv.amount_sol} SOL). **PhantomCast** is now LIVE on **$${stream.token_symbol}**!`, { parse_mode: 'Markdown' }).catch(() => {});
-          this.streamManager.startStream(inv.stream_id);
+          if (stream) {
+            if (inv.tier_key.startsWith('extend_')) {
+              const hours = Number(inv.tier_key.replace('extend_', '').replace('h', '')) || 3;
+              db.extendStreamTime(inv.stream_id, hours * 3600);
+              await this.bot.api.sendMessage(
+                inv.user_id,
+                `✅ Extended **$${stream.token_symbol}** by **+${hours}h**!`,
+                { parse_mode: 'Markdown' }
+              ).catch(() => {});
+            } else {
+              await this.bot.api.sendMessage(
+                inv.user_id,
+                `✅ Payment confirmed (${inv.amount_sol} SOL). **PhantomCast** is now LIVE on **$${stream.token_symbol}**!`,
+                { parse_mode: 'Markdown' }
+              ).catch(() => {});
+            }
+            this.streamManager.startStream(inv.stream_id);
+          }
+
           this.sweepToTreasury(inv).catch((e) => console.error(e.message));
         } else if (receivedSol > 0 && receivedSol > inv.received_sol) {
           db.updateInvoicePartial(inv.id, receivedSol);
-          await this.bot.api.sendMessage(inv.user_id, `⚠️ Received ${receivedSol.toFixed(4)} / ${inv.amount_sol} SOL at \`${inv.deposit_pubkey}\`.`, { parse_mode: 'Markdown' }).catch(() => {});
+          await this.bot.api.sendMessage(
+            inv.user_id,
+            `⚠️ Received ${receivedSol.toFixed(4)} / ${inv.amount_sol} SOL at \`${inv.deposit_pubkey}\`.`,
+            { parse_mode: 'Markdown' }
+          ).catch(() => {});
         } else if (nowSec > inv.expires_at && receivedSol === 0) {
           db.markInvoiceExpired(inv.id);
         }
@@ -66,7 +120,7 @@ class SolanaPayService {
 
   async sweepToTreasury(inv) {
     const kp = Keypair.fromSecretKey(bs58.decode(inv.depositPrivkey));
-    const balance = await this.connection.getBalance(kp.publicKey);
+    const balance = await this.getBalanceWithFallback(kp.publicKey);
     if (balance <= 5000) return;
     const tx = new Transaction().add(SystemProgram.transfer({
       fromPubkey: kp.publicKey,
