@@ -1,0 +1,31 @@
+{
+  "name": "phantomcast-bot",
+  "version": "1.0.0",
+  "description": "PhantomCast — 24/7 cloud RTMPS livestream bot for Pump.fun token developers on Solana",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "@solana/web3.js": "^1.98.0",
+    "axios": "^1.7.9",
+    "better-sqlite3": "^13.2.0",
+    "bs58": "^5.0.1",
+    "dotenv": "^16.4.7",
+    "grammy": "^1.48.0"
+  },
+  "keywords": [
+    "telegram-bot",
+    "grammy",
+    "solana",
+    "pumpfun",
+    "ffmpeg",
+    "rtmps",
+    "livestream"
+  ],
+  "license": "ISC"
+}
