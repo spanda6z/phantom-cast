@@ -51,8 +51,8 @@ function registerCommands(bot, sessions, streamManager, solanaPay) {
     await ctx.answerCallbackQuery();
     const stream = db.getStreamById(Number(ctx.match[1]));
     if (!stream) return;
-    const inv = solanaPay.createPaymentInvoice({ userId: ctx.from.id, streamId: stream.id, tierKey: '3h' });
-    await ctx.reply(`Send **2 SOL** to \`${inv.deposit_pubkey}\` to add 3 hours.`, { parse_mode: 'Markdown' });
+    const inv = solanaPay.createPaymentInvoice({ userId: ctx.from.id, streamId: stream.id, tierKey: 'extend_3h' });
+    await ctx.reply(`Send **${inv.amount_sol} SOL** to \`${inv.deposit_pubkey}\` to add 3 hours.`, { parse_mode: 'Markdown' });
   });
 
   bot.callbackQuery(/^stop_stream_(\d+)$/, async (ctx) => {
@@ -87,11 +87,22 @@ function registerCommands(bot, sessions, streamManager, solanaPay) {
     }
   });
 
+  bot.command('invoice', async (ctx) => {
+    const id = Number(ctx.match?.trim());
+    if (!id) return ctx.reply('Usage: /invoice <id>');
+    const inv = db.db.prepare('SELECT id, stream_id, tier_key, amount_sol, received_sol, status, swept FROM invoices WHERE id = ? AND user_id = ?').get(id, ctx.from.id);
+    if (!inv) return ctx.reply('Invoice not found.');
+    await ctx.reply(
+      `Invoice #${inv.id}: ${inv.status} | ${inv.received_sol}/${inv.amount_sol} SOL | tier=${inv.tier_key} | swept=${inv.swept ? 'yes' : 'no'}`
+    );
+  });
+
   bot.command('admin', async (ctx) => {
     if (!config.ADMIN_IDS.includes(ctx.from.id)) return;
     const stats = db.getAdminStats();
+    const pendingInv = db.db.prepare(`SELECT COUNT(*) as c FROM invoices WHERE status IN ('waiting', 'partial')`).get().c;
     await ctx.reply(
-      `🛡 **PhantomCast Admin**\n• Paid Orders: ${stats.paidOrders}\n• Total SOL: ${stats.totalSol.toFixed(2)}\n• Live Streams: ${stats.liveCount} (workers: ${streamManager.getActiveCount()})\n• Users: ${stats.userCount}`,
+      `🛡 **PhantomCast Admin**\n• Paid Orders: ${stats.paidOrders}\n• Total SOL: ${stats.totalSol.toFixed(2)}\n• Live Streams: ${stats.liveCount} (workers: ${streamManager.getActiveCount()})\n• Pending Invoices: ${pendingInv}\n• Users: ${stats.userCount}`,
       { parse_mode: 'Markdown' }
     );
   });
