@@ -1,256 +1,373 @@
-const fs = require('fs');
-const path = require('path');
-const Database = require('better-sqlite3');
+const { Pool } = require('pg');
 const { encrypt, decrypt } = require('../utils/crypto');
 
-const storageDir = path.join(__dirname, '../../storage');
-fs.mkdirSync(path.join(storageDir, 'uploads'), { recursive: true });
-const db = new Database(path.join(storageDir, 'database.sqlite'));
-db.pragma('journal_mode = WAL');
-
-db.exec(`
-  CREATE TABLE IF NOT EXISTS users (
-    user_id INTEGER PRIMARY KEY,
-    username TEXT,
-    referrer_id INTEGER,
-    payout_wallet TEXT,
-    ref_balance_sol REAL DEFAULT 0,
-    trial_used INTEGER DEFAULT 0,
-    is_banned INTEGER DEFAULT 0,
-    created_at INTEGER DEFAULT (unixepoch())
-  );
-  CREATE TABLE IF NOT EXISTS trial_locks (
-    ca TEXT PRIMARY KEY,
-    user_id INTEGER NOT NULL,
-    claimed_at INTEGER DEFAULT (unixepoch())
-  );
-  CREATE TABLE IF NOT EXISTS streams (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id INTEGER NOT NULL,
-    ca TEXT NOT NULL,
-    token_name TEXT,
-    token_symbol TEXT,
-    rtmps_url TEXT NOT NULL,
-    stream_key_enc TEXT NOT NULL,
-    media_path TEXT NOT NULL,
-    is_trial INTEGER DEFAULT 0,
-    status TEXT DEFAULT 'pending',
-    duration_sec INTEGER NOT NULL,
-    remaining_sec INTEGER NOT NULL,
-    start_time INTEGER,
-    end_time INTEGER,
-    created_at INTEGER DEFAULT (unixepoch())
-  );
-  CREATE TABLE IF NOT EXISTS invoices (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id INTEGER NOT NULL,
-    stream_id INTEGER NOT NULL,
-    tier_key TEXT NOT NULL,
-    amount_sol REAL NOT NULL,
-    received_sol REAL DEFAULT 0,
-    deposit_pubkey TEXT NOT NULL UNIQUE,
-    deposit_privkey_enc TEXT NOT NULL,
-    status TEXT DEFAULT 'waiting',
-    tx_sig TEXT UNIQUE,
-    swept INTEGER DEFAULT 0,
-    expires_at INTEGER NOT NULL,
-    created_at INTEGER DEFAULT (unixepoch())
-  );
-  CREATE TABLE IF NOT EXISTS referrals (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    referrer_id INTEGER NOT NULL,
-    referred_user_id INTEGER NOT NULL,
-    invoice_id INTEGER NOT NULL UNIQUE,
-    earned_sol REAL NOT NULL,
-    created_at INTEGER DEFAULT (unixepoch())
-  );
-`);
-
-function upsertUser(userId, username = null) {
-  db.prepare(`
-    INSERT INTO users (user_id, username) VALUES (?, ?)
-    ON CONFLICT(user_id) DO UPDATE SET username = COALESCE(excluded.username, users.username)
-  `).run(userId, username);
-  return db.prepare('SELECT * FROM users WHERE user_id = ?').get(userId);
+if (!process.env.DATABASE_URL) {
+  throw new Error('DATABASE_URL missing (connect your Railway Postgres database)');
 }
 
-function bindReferrerIfNew(userId, referrerId) {
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: process.env.DATABASE_URL.includes('railway.internal')
+    ? false
+    : { rejectUnauthorized: false },
+});
+
+async function initDb() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS users (
+      user_id BIGINT PRIMARY KEY,
+      username TEXT,
+      referrer_id BIGINT,
+      payout_wallet TEXT,
+      ref_balance_sol DOUBLE PRECISION DEFAULT 0,
+      trial_used INTEGER DEFAULT 0,
+      is_banned INTEGER DEFAULT 0,
+      created_at BIGINT DEFAULT (EXTRACT(EPOCH FROM NOW())::BIGINT)
+    );
+
+    CREATE TABLE IF NOT EXISTS trial_locks (
+      ca TEXT PRIMARY KEY,
+      user_id BIGINT NOT NULL,
+      claimed_at BIGINT DEFAULT (EXTRACT(EPOCH FROM NOW())::BIGINT)
+    );
+
+    CREATE TABLE IF NOT EXISTS streams (
+      id SERIAL PRIMARY KEY,
+      user_id BIGINT NOT NULL,
+      ca TEXT NOT NULL,
+      token_name TEXT,
+      token_symbol TEXT,
+      rtmps_url TEXT NOT NULL,
+      stream_key_enc TEXT NOT NULL,
+      media_path TEXT NOT NULL,
+      is_trial INTEGER DEFAULT 0,
+      status TEXT DEFAULT 'pending',
+      duration_sec INTEGER NOT NULL,
+      remaining_sec INTEGER NOT NULL,
+      start_time BIGINT,
+      end_time BIGINT,
+      created_at BIGINT DEFAULT (EXTRACT(EPOCH FROM NOW())::BIGINT)
+    );
+
+    CREATE TABLE IF NOT EXISTS invoices (
+      id SERIAL PRIMARY KEY,
+      user_id BIGINT NOT NULL,
+      stream_id INTEGER NOT NULL,
+      tier_key TEXT NOT NULL,
+      amount_sol DOUBLE PRECISION NOT NULL,
+      received_sol DOUBLE PRECISION DEFAULT 0,
+      deposit_pubkey TEXT NOT NULL UNIQUE,
+      deposit_privkey_enc TEXT NOT NULL,
+      status TEXT DEFAULT 'waiting',
+      tx_sig TEXT UNIQUE,
+      swept INTEGER DEFAULT 0,
+      expires_at BIGINT NOT NULL,
+      created_at BIGINT DEFAULT (EXTRACT(EPOCH FROM NOW())::BIGINT)
+    );
+
+    CREATE TABLE IF NOT EXISTS referrals (
+      id SERIAL PRIMARY KEY,
+      referrer_id BIGINT NOT NULL,
+      referred_user_id BIGINT NOT NULL,
+      invoice_id INTEGER NOT NULL UNIQUE,
+      earned_sol DOUBLE PRECISION NOT NULL,
+      created_at BIGINT DEFAULT (EXTRACT(EPOCH FROM NOW())::BIGINT)
+    );
+  `);
+}
+
+function hydrateStream(row) {
+  if (!row) return null;
+  return { ...row, streamKey: decrypt(row.stream_key_enc) };
+}
+
+async function isUserBanned(userId) {
+  const { rows } = await pool.query('SELECT is_banned FROM users WHERE user_id = $1', [userId]);
+  return Boolean(rows[0]?.is_banned);
+}
+
+async function upsertUser(userId, username = null) {
+  await pool.query(
+    `INSERT INTO users (user_id, username) VALUES ($1, $2)
+     ON CONFLICT(user_id) DO UPDATE SET username = COALESCE(EXCLUDED.username, users.username)`,
+    [userId, username]
+  );
+  const { rows } = await pool.query('SELECT * FROM users WHERE user_id = $1', [userId]);
+  return rows[0];
+}
+
+async function bindReferrerIfNew(userId, referrerId) {
   if (userId === referrerId) return;
-  upsertUser(referrerId);
-  db.prepare(`
-    INSERT INTO users (user_id, referrer_id) VALUES (?, ?)
-    ON CONFLICT(user_id) DO UPDATE SET referrer_id = COALESCE(users.referrer_id, excluded.referrer_id)
-  `).run(userId, referrerId);
+  await upsertUser(referrerId);
+  await pool.query(
+    `INSERT INTO users (user_id, referrer_id) VALUES ($1, $2)
+     ON CONFLICT(user_id) DO UPDATE SET referrer_id = COALESCE(users.referrer_id, EXCLUDED.referrer_id)`,
+    [userId, referrerId]
+  );
 }
 
-function setPayoutWallet(userId, wallet) {
-  db.prepare('UPDATE users SET payout_wallet = ? WHERE user_id = ?').run(wallet, userId);
+async function setPayoutWallet(userId, wallet) {
+  await pool.query('UPDATE users SET payout_wallet = $1 WHERE user_id = $2', [wallet, userId]);
 }
 
-function getReferralStats(userId) {
-  const user = upsertUser(userId);
-  const referredCount = db.prepare('SELECT COUNT(*) as c FROM users WHERE referrer_id = ?').get(userId).c;
-  const paidRow = db.prepare('SELECT COUNT(*) as c, COALESCE(SUM(earned_sol), 0) as total FROM referrals WHERE referrer_id = ?').get(userId);
+async function getReferralStats(userId) {
+  const user = await upsertUser(userId);
+  const refCount = await pool.query('SELECT COUNT(*)::INT AS c FROM users WHERE referrer_id = $1', [userId]);
+  const paidRow = await pool.query(
+    'SELECT COUNT(*)::INT AS c, COALESCE(SUM(earned_sol), 0)::FLOAT AS total FROM referrals WHERE referrer_id = $1',
+    [userId]
+  );
   return {
-    referredCount,
-    paidStreams: paidRow.c,
-    totalSolEarned: paidRow.total,
+    referredCount: refCount.rows[0].c,
+    paidStreams: paidRow.rows[0].c,
+    totalSolEarned: paidRow.rows[0].total,
     claimableSol: user.ref_balance_sol,
     payoutWallet: user.payout_wallet,
   };
 }
 
-function creditReferral(referredUserId, invoiceId, amountSol, refPercent) {
-  const user = db.prepare('SELECT referrer_id FROM users WHERE user_id = ?').get(referredUserId);
-  if (!user || !user.referrer_id) return null;
+async function creditReferral(referredUserId, invoiceId, amountSol, refPercent) {
+  const { rows } = await pool.query('SELECT referrer_id FROM users WHERE user_id = $1', [referredUserId]);
+  const referrerId = rows[0]?.referrer_id;
+  if (!referrerId) return null;
+
   const commission = Number((amountSol * refPercent).toFixed(6));
-  const tx = db.transaction(() => {
-    const info = db.prepare(`
-      INSERT OR IGNORE INTO referrals (referrer_id, referred_user_id, invoice_id, earned_sol)
-      VALUES (?, ?, ?, ?)
-    `).run(user.referrer_id, referredUserId, invoiceId, commission);
-    if (info.changes > 0) {
-      db.prepare('UPDATE users SET ref_balance_sol = ref_balance_sol + ? WHERE user_id = ?')
-        .run(commission, user.referrer_id);
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const ins = await client.query(
+      `INSERT INTO referrals (referrer_id, referred_user_id, invoice_id, earned_sol)
+       VALUES ($1, $2, $3, $4) ON CONFLICT(invoice_id) DO NOTHING`,
+      [referrerId, referredUserId, invoiceId, commission]
+    );
+    if (ins.rowCount > 0) {
+      await client.query('UPDATE users SET ref_balance_sol = ref_balance_sol + $1 WHERE user_id = $2', [
+        commission,
+        referrerId,
+      ]);
     }
-  });
-  tx();
-  return { referrerId: user.referrer_id, commission };
-}
-
-function clearClaimableReferral(userId) {
-  const user = upsertUser(userId);
-  const amount = user.ref_balance_sol;
-  db.prepare('UPDATE users SET ref_balance_sol = 0 WHERE user_id = ?').run(userId);
-  return amount;
-}
-
-function restoreClaimableReferral(userId, amount) {
-  db.prepare('UPDATE users SET ref_balance_sol = ref_balance_sol + ? WHERE user_id = ?').run(amount, userId);
-}
-
-function canClaimTrial(userId, ca) {
-  const user = upsertUser(userId);
-  if (user.trial_used) return { allowed: false, reason: 'You have already used your 1-minute free trial.' };
-  if (db.prepare('SELECT ca FROM trial_locks WHERE ca = ?').get(ca)) {
-    return { allowed: false, reason: 'A free trial was already claimed for this token CA.' };
+    await client.query('COMMIT');
+    return { referrerId, commission };
+  } catch (e) {
+    await client.query('ROLLBACK');
+    throw e;
+  } finally {
+    client.release();
   }
+}
+
+async function clearClaimableReferral(userId) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows } = await client.query('SELECT ref_balance_sol FROM users WHERE user_id = $1 FOR UPDATE', [userId]);
+    const amount = rows[0]?.ref_balance_sol || 0;
+    await client.query('UPDATE users SET ref_balance_sol = 0 WHERE user_id = $1', [userId]);
+    await client.query('COMMIT');
+    return amount;
+  } catch (e) {
+    await client.query('ROLLBACK');
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+async function restoreClaimableReferral(userId, amount) {
+  await pool.query('UPDATE users SET ref_balance_sol = ref_balance_sol + $1 WHERE user_id = $2', [amount, userId]);
+}
+
+async function canClaimTrial(userId, ca) {
+  const user = await upsertUser(userId);
+  if (user.trial_used) return { allowed: false, reason: 'You have already used your 1-minute free trial.' };
+  const caLock = await pool.query('SELECT ca FROM trial_locks WHERE ca = $1', [ca]);
+  if (caLock.rowCount > 0) return { allowed: false, reason: 'A free trial was already claimed for this token CA.' };
   return { allowed: true };
 }
 
-function markTrialClaimed(userId, ca) {
-  db.transaction(() => {
-    db.prepare('UPDATE users SET trial_used = 1 WHERE user_id = ?').run(userId);
-    db.prepare('INSERT OR IGNORE INTO trial_locks (ca, user_id) VALUES (?, ?)').run(ca, userId);
-  })();
+async function markTrialClaimed(userId, ca) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('UPDATE users SET trial_used = 1 WHERE user_id = $1', [userId]);
+    await client.query('INSERT INTO trial_locks (ca, user_id) VALUES ($1, $2) ON CONFLICT(ca) DO NOTHING', [ca, userId]);
+    await client.query('COMMIT');
+  } catch (e) {
+    await client.query('ROLLBACK');
+    throw e;
+  } finally {
+    client.release();
+  }
 }
 
-function createStream({ userId, ca, tokenName, tokenSymbol, rtmpsUrl, streamKey, mediaPath, isTrial, durationSec }) {
-  const info = db.prepare(`
-    INSERT INTO streams (user_id, ca, token_name, token_symbol, rtmps_url, stream_key_enc, media_path, is_trial, duration_sec, remaining_sec)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(userId, ca, tokenName, tokenSymbol, rtmpsUrl, encrypt(streamKey), mediaPath, isTrial ? 1 : 0, durationSec, durationSec);
-  return getStreamById(info.lastInsertRowid);
+async function createStream({ userId, ca, tokenName, tokenSymbol, rtmpsUrl, streamKey, mediaPath, isTrial, durationSec }) {
+  const { rows } = await pool.query(
+    `INSERT INTO streams (user_id, ca, token_name, token_symbol, rtmps_url, stream_key_enc, media_path, is_trial, duration_sec, remaining_sec)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9) RETURNING *`,
+    [userId, ca, tokenName, tokenSymbol, rtmpsUrl, encrypt(streamKey), mediaPath, isTrial ? 1 : 0, durationSec]
+  );
+  return hydrateStream(rows[0]);
 }
 
-function getStreamById(id) {
-  const row = db.prepare('SELECT * FROM streams WHERE id = ?').get(id);
-  return row ? { ...row, streamKey: decrypt(row.stream_key_enc) } : null;
+async function getStreamById(id) {
+  const { rows } = await pool.query('SELECT * FROM streams WHERE id = $1', [id]);
+  return hydrateStream(rows[0]);
 }
 
-function setStreamLive(id, durationSec) {
+async function setStreamLive(id, durationSec) {
   const now = Math.floor(Date.now() / 1000);
-  db.prepare(`
-    UPDATE streams SET status = 'live', start_time = COALESCE(start_time, ?), end_time = ?, remaining_sec = ?
-    WHERE id = ?
-  `).run(now, now + durationSec, durationSec, id);
-  return getStreamById(id);
+  const { rows } = await pool.query(
+    `UPDATE streams SET status = 'live', start_time = COALESCE(start_time, $1), end_time = $2, remaining_sec = $3
+     WHERE id = $4 RETURNING *`,
+    [now, now + durationSec, durationSec, id]
+  );
+  return hydrateStream(rows[0]);
 }
 
-function pauseStream(id, remainingSec) {
-  db.prepare(`UPDATE streams SET status = 'paused', remaining_sec = ? WHERE id = ?`).run(Math.max(0, remainingSec), id);
+async function pauseStream(id, remainingSec) {
+  await pool.query('UPDATE streams SET status = $1, remaining_sec = $2 WHERE id = $3', [
+    'paused',
+    Math.max(0, remainingSec),
+    id,
+  ]);
 }
 
-function endStream(id, status = 'ended') {
-  db.prepare(`UPDATE streams SET status = ?, remaining_sec = 0 WHERE id = ?`).run(status, id);
+async function endStream(id, status = 'ended') {
+  await pool.query('UPDATE streams SET status = $1, remaining_sec = 0 WHERE id = $2', [status, id]);
 }
 
-function updateStreamMedia(id, mediaPath) {
-  db.prepare('UPDATE streams SET media_path = ? WHERE id = ?').run(mediaPath, id);
+async function updateStreamMedia(id, mediaPath) {
+  await pool.query('UPDATE streams SET media_path = $1 WHERE id = $2', [mediaPath, id]);
 }
 
-function updateStreamKey(id, streamKey) {
-  db.prepare('UPDATE streams SET stream_key_enc = ? WHERE id = ?').run(encrypt(streamKey), id);
+async function updateStreamKey(id, streamKey) {
+  await pool.query('UPDATE streams SET stream_key_enc = $1 WHERE id = $2', [encrypt(streamKey), id]);
 }
 
-function extendStreamTime(id, extraSec) {
-  const stream = getStreamById(id);
+async function extendStreamTime(id, extraSec) {
+  const stream = await getStreamById(id);
   if (!stream) return null;
   const now = Math.floor(Date.now() / 1000);
   const baseEnd = stream.end_time && stream.end_time > now ? stream.end_time : now;
   const newEnd = baseEnd + extraSec;
-  db.prepare(`
-    UPDATE streams SET duration_sec = duration_sec + ?, remaining_sec = ?, end_time = ?, status = 'live'
-    WHERE id = ?
-  `).run(extraSec, newEnd - now, newEnd, id);
-  return getStreamById(id);
+  const { rows } = await pool.query(
+    `UPDATE streams SET duration_sec = duration_sec + $1, remaining_sec = $2, end_time = $3, status = 'live'
+     WHERE id = $4 RETURNING *`,
+    [extraSec, newEnd - now, newEnd, id]
+  );
+  return hydrateStream(rows[0]);
 }
 
-function getActiveStreamsForUser(userId) {
-  return db.prepare(`SELECT * FROM streams WHERE user_id = ? AND status IN ('live', 'paused') ORDER BY id DESC`).all(userId);
+async function getActiveStreamsForUser(userId) {
+  const { rows } = await pool.query(
+    `SELECT * FROM streams WHERE user_id = $1 AND status IN ('live', 'paused') ORDER BY id DESC`,
+    [userId]
+  );
+  return rows;
 }
 
-function getRecoverableStreams() {
+async function getRecoverableStreams() {
   const now = Math.floor(Date.now() / 1000);
-  return db.prepare(`SELECT * FROM streams WHERE status = 'live' AND end_time > ?`).all(now)
-    .map((row) => ({ ...row, streamKey: decrypt(row.stream_key_enc) }));
+  const { rows } = await pool.query(`SELECT * FROM streams WHERE status = 'live' AND end_time > $1`, [now]);
+  return rows.map(hydrateStream);
 }
 
-function createInvoice({ userId, streamId, tierKey, amountSol, depositPubkey, depositPrivkeyBase58, expiresAt }) {
-  const info = db.prepare(`
-    INSERT INTO invoices (user_id, stream_id, tier_key, amount_sol, deposit_pubkey, deposit_privkey_enc, expires_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(userId, streamId, tierKey, amountSol, depositPubkey, encrypt(depositPrivkeyBase58), Math.floor(expiresAt / 1000));
-  return db.prepare('SELECT * FROM invoices WHERE id = ?').get(info.lastInsertRowid);
+async function createInvoice({ userId, streamId, tierKey, amountSol, depositPubkey, depositPrivkeyBase58, expiresAt }) {
+  const { rows } = await pool.query(
+    `INSERT INTO invoices (user_id, stream_id, tier_key, amount_sol, deposit_pubkey, deposit_privkey_enc, expires_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+    [userId, streamId, tierKey, amountSol, depositPubkey, encrypt(depositPrivkeyBase58), Math.floor(expiresAt / 1000)]
+  );
+  return rows[0];
 }
 
-function getPendingInvoices() {
-  return db.prepare(`SELECT * FROM invoices WHERE status IN ('waiting', 'partial')`).all()
-    .map((inv) => ({ ...inv, depositPrivkey: decrypt(inv.deposit_privkey_enc) }));
+async function getPendingInvoices() {
+  const { rows } = await pool.query(`SELECT * FROM invoices WHERE status IN ('waiting', 'partial')`);
+  return rows.map((inv) => ({ ...inv, depositPrivkey: decrypt(inv.deposit_privkey_enc) }));
 }
 
-function updateInvoicePartial(id, receivedSol) {
-  db.prepare(`UPDATE invoices SET status = 'partial', received_sol = ? WHERE id = ?`).run(receivedSol, id);
+async function getPendingInvoiceCount() {
+  const { rows } = await pool.query(`SELECT COUNT(*)::INT AS c FROM invoices WHERE status IN ('waiting', 'partial')`);
+  return rows[0].c;
 }
 
-function markInvoicePaid(id, receivedSol, txSig) {
-  db.prepare(`UPDATE invoices SET status = 'paid', received_sol = ?, tx_sig = ? WHERE id = ?`).run(receivedSol, txSig, id);
+async function getInvoiceForUser(id, userId) {
+  const { rows } = await pool.query(
+    'SELECT id, stream_id, tier_key, amount_sol, received_sol, status, swept FROM invoices WHERE id = $1 AND user_id = $2',
+    [id, userId]
+  );
+  return rows[0] || null;
 }
 
-function markInvoiceSwept(id) {
-  db.prepare('UPDATE invoices SET swept = 1 WHERE id = ?').run(id);
+async function updateInvoicePartial(id, receivedSol) {
+  await pool.query(`UPDATE invoices SET status = 'partial', received_sol = $1 WHERE id = $2`, [receivedSol, id]);
 }
 
-function markInvoiceExpired(id) {
-  db.prepare(`UPDATE invoices SET status = 'expired' WHERE id = ?`).run(id);
+async function markInvoicePaid(id, receivedSol, txSig) {
+  await pool.query(`UPDATE invoices SET status = 'paid', received_sol = $1, tx_sig = $2 WHERE id = $3`, [
+    receivedSol,
+    txSig,
+    id,
+  ]);
 }
 
-function getAdminStats() {
-  const revenue = db.prepare(`SELECT COALESCE(SUM(received_sol), 0) as sol, COUNT(*) as count FROM invoices WHERE status = 'paid'`).get();
-  const liveCount = db.prepare(`SELECT COUNT(*) as c FROM streams WHERE status = 'live'`).get().c;
-  const userCount = db.prepare('SELECT COUNT(*) as c FROM users').get().c;
-  return { totalSol: revenue.sol, paidOrders: revenue.count, liveCount, userCount };
+async function markInvoiceSwept(id) {
+  await pool.query('UPDATE invoices SET swept = 1 WHERE id = $1', [id]);
 }
 
-function setUserBan(userId, banned) {
-  db.prepare('UPDATE users SET is_banned = ? WHERE user_id = ?').run(banned ? 1 : 0, userId);
+async function markInvoiceExpired(id) {
+  await pool.query(`UPDATE invoices SET status = 'expired' WHERE id = $1`, [id]);
+}
+
+async function getAdminStats() {
+  const rev = await pool.query(
+    `SELECT COALESCE(SUM(received_sol), 0)::FLOAT AS sol, COUNT(*)::INT AS count FROM invoices WHERE status = 'paid'`
+  );
+  const live = await pool.query(`SELECT COUNT(*)::INT AS c FROM streams WHERE status = 'live'`);
+  const users = await pool.query('SELECT COUNT(*)::INT AS c FROM users');
+  return {
+    totalSol: rev.rows[0].sol,
+    paidOrders: rev.rows[0].count,
+    liveCount: live.rows[0].c,
+    userCount: users.rows[0].c,
+  };
+}
+
+async function setUserBan(userId, banned) {
+  await pool.query('UPDATE users SET is_banned = $1 WHERE user_id = $2', [banned ? 1 : 0, userId]);
 }
 
 module.exports = {
-  db, upsertUser, bindReferrerIfNew, setPayoutWallet, getReferralStats, creditReferral,
-  clearClaimableReferral, restoreClaimableReferral, canClaimTrial, markTrialClaimed,
-  createStream, getStreamById, setStreamLive, pauseStream, endStream, updateStreamMedia,
-  updateStreamKey, extendStreamTime, getActiveStreamsForUser, getRecoverableStreams,
-  createInvoice, getPendingInvoices, updateInvoicePartial, markInvoicePaid,
-  markInvoiceSwept, markInvoiceExpired, getAdminStats, setUserBan,
+  pool,
+  initDb,
+  isUserBanned,
+  upsertUser,
+  bindReferrerIfNew,
+  setPayoutWallet,
+  getReferralStats,
+  creditReferral,
+  clearClaimableReferral,
+  restoreClaimableReferral,
+  canClaimTrial,
+  markTrialClaimed,
+  createStream,
+  getStreamById,
+  setStreamLive,
+  pauseStream,
+  endStream,
+  updateStreamMedia,
+  updateStreamKey,
+  extendStreamTime,
+  getActiveStreamsForUser,
+  getRecoverableStreams,
+  createInvoice,
+  getPendingInvoices,
+  getPendingInvoiceCount,
+  getInvoiceForUser,
+  updateInvoicePartial,
+  markInvoicePaid,
+  markInvoiceSwept,
+  markInvoiceExpired,
+  getAdminStats,
+  setUserBan,
 };
