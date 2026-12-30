@@ -35,3 +35,21 @@ streamManager.recoverAll();
 solanaPay.startPoller();
 bot.start();
 console.log(`${config.BOT_NAME} is running...`);
+
+const healthTimer = setInterval(() => {
+  const pending = db.db.prepare(`SELECT COUNT(*) as c FROM invoices WHERE status IN ('waiting', 'partial')`).get().c;
+  console.log(`[Health] active_workers=${streamManager.getActiveCount()} pending_invoices=${pending}`);
+}, 5 * 60 * 1000);
+
+function shutdown(signal) {
+  console.log(`[PhantomCast] Received ${signal}, shutting down...`);
+  clearInterval(healthTimer);
+  solanaPay.stopPoller();
+  streamManager.stopAllForShutdown();
+  bot.stop();
+  db.db.close();
+  process.exit(0);
+}
+
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));
