@@ -13,6 +13,7 @@ async function downloadTelegramFile(bot, fileId, ext) {
   const url = `https://api.telegram.org/file/bot${config.BOT_TOKEN}/${file.file_path}`;
   const localPath = path.join(TMP_DIR, `raw_${Date.now()}${ext}`);
   const res = await fetch(url);
+  if (!res.ok) throw new Error(`Telegram file download failed (${res.status})`);
   fs.writeFileSync(localPath, Buffer.from(await res.arrayBuffer()));
   return localPath;
 }
@@ -23,8 +24,15 @@ function registerSetupFlow(bot, sessions, streamManager, solanaPay) {
     await ctx.reply('👇 Paste your Pump.fun Token Contract Address (CA):');
   };
 
-  bot.callbackQuery('start_setup', async (ctx) => { await ctx.answerCallbackQuery(); await beginCaPrompt(ctx); });
-  bot.callbackQuery('reenter_ca', async (ctx) => { await ctx.answerCallbackQuery(); await beginCaPrompt(ctx); });
+  bot.callbackQuery('start_setup', async (ctx) => {
+    await ctx.answerCallbackQuery();
+    await beginCaPrompt(ctx);
+  });
+
+  bot.callbackQuery('reenter_ca', async (ctx) => {
+    await ctx.answerCallbackQuery();
+    await beginCaPrompt(ctx);
+  });
 
   bot.callbackQuery('confirm_token', async (ctx) => {
     await ctx.answerCallbackQuery();
@@ -44,12 +52,16 @@ function registerSetupFlow(bot, sessions, streamManager, solanaPay) {
     if (!session) return;
     session.mediaPath = config.DEFAULT_VIDEO_PATH;
     session.step = 'AWAITING_RTMPS_URL';
-    await ctx.editMessageText('Paste your Pump.fun **RTMPS Server URL** (`rtmps://...`):', { parse_mode: 'Markdown' });
+    await ctx.editMessageText('Paste your Pump.fun **RTMPS Server URL** (`rtmps://...`):', {
+      parse_mode: 'Markdown',
+    });
   });
 
   bot.on(['message:video', 'message:document', 'message:photo', 'message:audio'], async (ctx) => {
     const session = sessions.get(ctx.from.id);
-    if (!session || (session.step !== 'AWAITING_MEDIA' && session.step !== 'AWAITING_SWAP_MEDIA')) return;
+    if (!session || (session.step !== 'AWAITING_MEDIA' && session.step !== 'AWAITING_SWAP_MEDIA')) {
+      return;
+    }
     const msg = ctx.message;
     try {
       if (msg.video || msg.document?.mime_type?.startsWith('video/')) {
@@ -63,17 +75,23 @@ function registerSetupFlow(bot, sessions, streamManager, solanaPay) {
         return ctx.reply('Image saved. Now send an MP3/audio track to pair with it.');
       } else if (msg.audio && session.pendingImagePath) {
         const audioPath = await downloadTelegramFile(bot, msg.audio.file_id, '.mp3');
-        session.mediaPath = await createImageAudioLoop(session.pendingImagePath, audioPath, ctx.from.id);
+        session.mediaPath = await createImageAudioLoop(
+          session.pendingImagePath,
+          audioPath,
+          ctx.from.id
+        );
         delete session.pendingImagePath;
       } else {
         return;
       }
 
       if (session.step === 'AWAITING_SWAP_MEDIA' && session.targetStreamId) {
-        streamManager.swapMedia(session.targetStreamId, session.mediaPath);
+        await streamManager.swapMedia(session.targetStreamId, session.mediaPath);
         session.step = 'IDLE';
+        delete session.targetStreamId;
         return ctx.reply('🔄 Stream media swapped live.');
       }
+
       session.step = 'AWAITING_RTMPS_URL';
       await ctx.reply('✅ Media ready. Paste your **RTMPS Server URL**:', { parse_mode: 'Markdown' });
     } catch (err) {
@@ -85,10 +103,12 @@ function registerSetupFlow(bot, sessions, streamManager, solanaPay) {
     await ctx.answerCallbackQuery();
     const session = sessions.get(ctx.from.id);
     if (!session?.rtmpsUrl || !session?.streamKey) return ctx.reply('Start setup first via /start.');
-    const check = db.canClaimTrial(ctx.from.id, session.ca);
+
+    const check = await db.canClaimTrial(ctx.from.id, session.ca);
     if (!check.allowed) return ctx.reply(`⚠️ ${check.reason}`);
-    db.markTrialClaimed(ctx.from.id, session.ca);
-    const stream = db.createStream({
+
+    await db.markTrialClaimed(ctx.from.id, session.ca);
+    const stream = await db.createStream({
       userId: ctx.from.id,
       ca: session.ca,
       tokenName: session.token.name,
@@ -99,8 +119,10 @@ function registerSetupFlow(bot, sessions, streamManager, solanaPay) {
       isTrial: true,
       durationSec: config.TRIAL_DURATION_SEC,
     });
-    streamManager.startStream(stream.id);
-    await ctx.reply('🎁 **1-Minute Trial Started** — check Pump.fun within 15 seconds.', { parse_mode: 'Markdown' });
+    await streamManager.startStream(stream.id);
+    await ctx.reply('🎁 **1-Minute Trial Started** — check Pump.fun within 15 seconds.', {
+      parse_mode: 'Markdown',
+    });
   });
 
   bot.callbackQuery(/^buy_(3h|6h|12h|24h)$/, async (ctx) => {
@@ -109,7 +131,8 @@ function registerSetupFlow(bot, sessions, streamManager, solanaPay) {
     const tier = config.PRICING_TIERS[tierKey];
     const session = sessions.get(ctx.from.id);
     if (!session?.rtmpsUrl || !session?.streamKey) return ctx.reply('Start setup first via /start.');
-    const stream = db.createStream({
+
+    const stream = await db.createStream({
       userId: ctx.from.id,
       ca: session.ca,
       tokenName: session.token.name,
@@ -120,9 +143,15 @@ function registerSetupFlow(bot, sessions, streamManager, solanaPay) {
       isTrial: false,
       durationSec: tier.hours * 3600,
     });
-    const inv = solanaPay.createPaymentInvoice({ userId: ctx.from.id, streamId: stream.id, tierKey });
+
+    const inv = await solanaPay.createPaymentInvoice({
+      userId: ctx.from.id,
+      streamId: stream.id,
+      tierKey,
+    });
+
     await ctx.reply(
-      `💳 **${tier.label}**\nSend **${inv.amount_sol} SOL** to:\n\`${inv.deposit_pubkey}\`\nExpires in 15 minutes.`,
+      `💳 **${tier.label}**\nSend **${inv.amount_sol} SOL** to:\n\`${inv.deposit_pubkey}\`\nInvoice #${inv.id} — expires in 15 minutes.`,
       { parse_mode: 'Markdown' }
     );
   });
@@ -134,28 +163,35 @@ function registerSetupFlow(bot, sessions, streamManager, solanaPay) {
 
     if (session.step === 'AWAITING_REF_WALLET') {
       if (!isValidSolanaAddress(text)) return ctx.reply('Invalid Solana address.');
-      db.setPayoutWallet(ctx.from.id, text);
+      await db.setPayoutWallet(ctx.from.id, text);
       session.step = 'IDLE';
       return ctx.reply('✅ Referral payout wallet updated.');
     }
+
     if (session.step === 'AWAITING_CA') {
       const token = await scanPumpFunToken(text);
       if (token.error) return ctx.reply(`❌ ${token.error}`);
       session.ca = text;
       session.token = token;
       session.step = 'CONFIRMING_TOKEN';
-      const kb = new InlineKeyboard().text('✅ Confirm Token', 'confirm_token').text('❌ Re-enter CA', 'reenter_ca');
+      const kb = new InlineKeyboard()
+        .text('✅ Confirm Token', 'confirm_token')
+        .text('❌ Re-enter CA', 'reenter_ca');
       return ctx.reply(
         `🪙 **${token.name} ($${token.symbol})**\nStatus: ${token.status} | MCap: ${token.mcap}\nCA: \`${text}\``,
         { parse_mode: 'Markdown', reply_markup: kb }
       );
     }
+
     if (session.step === 'AWAITING_RTMPS_URL') {
-      if (!text.startsWith('rtmp://') && !text.startsWith('rtmps://')) return ctx.reply('URL must start with rtmp:// or rtmps://.');
+      if (!text.startsWith('rtmp://') && !text.startsWith('rtmps://')) {
+        return ctx.reply('URL must start with rtmp:// or rtmps://.');
+      }
       session.rtmpsUrl = text;
       session.step = 'AWAITING_STREAM_KEY';
       return ctx.reply('Now paste your **Stream Key**:', { parse_mode: 'Markdown' });
     }
+
     if (session.step === 'AWAITING_STREAM_KEY') {
       session.streamKey = text;
       session.step = 'SELECTING_PLAN';
@@ -167,12 +203,15 @@ function registerSetupFlow(bot, sessions, streamManager, solanaPay) {
         .text('🎁 Claim 1 Minute Trial', 'claim_trial');
       return ctx.reply('Select a package or test with the 1-minute trial:', { reply_markup: kb });
     }
+
     if (session.step === 'AWAITING_SWAP_KEY' && session.targetStreamId) {
-      db.updateStreamKey(session.targetStreamId, text);
-      streamManager.startStream(session.targetStreamId);
+      await db.updateStreamKey(session.targetStreamId, text);
+      await streamManager.startStream(session.targetStreamId);
       session.step = 'IDLE';
+      delete session.targetStreamId;
       return ctx.reply('🔑 Key updated and stream resumed.');
     }
+
     return next();
   });
 }
