@@ -3,7 +3,7 @@ const path = require('path');
 const { InlineKeyboard } = require('grammy');
 const config = require('../config');
 const db = require('../database/db');
-const { scanToken, isValidSolanaAddress } = require('../services/tokenScanner');
+const { scanPumpFunToken, isValidSolanaAddress } = require('../services/tokenScanner');
 const { normalizeVideo, createImageAudioLoop } = require('../services/mediaProcessor');
 
 const TMP_DIR = path.join(__dirname, '../../storage/uploads');
@@ -33,7 +33,7 @@ function registerSetupFlow(bot, sessions, streamManager, solanaPay) {
     session.step = 'AWAITING_MEDIA';
     const kb = new InlineKeyboard().text('⏭ Use Default Hype Video', 'use_default_media');
     await ctx.editMessageText(
-      `✅ Confirmed **$${session.token.symbol}**.\nUpload an MP4/MOV video, a JPG/PNG image (then MP3), or use the default loop:`,
+      `✅ Confirmed **$${session.token.symbol}** (${session.token.status}).\nUpload an MP4/MOV video, a JPG/PNG image (then MP3), or use the default loop:`,
       { parse_mode: 'Markdown', reply_markup: kb }
     );
   });
@@ -56,8 +56,7 @@ function registerSetupFlow(bot, sessions, streamManager, solanaPay) {
         const file = msg.video || msg.document;
         if (file.file_size > config.MAX_UPLOAD_BYTES) return ctx.reply('Max file size is 20MB.');
         const raw = await downloadTelegramFile(bot, file.file_id, '.mp4');
-        const norm = await normalizeVideo(raw, ctx.from.id);
-        session.mediaPath = norm;
+        session.mediaPath = await normalizeVideo(raw, ctx.from.id);
       } else if (msg.photo) {
         const photo = msg.photo[msg.photo.length - 1];
         session.pendingImagePath = await downloadTelegramFile(bot, photo.file_id, '.jpg');
@@ -90,9 +89,15 @@ function registerSetupFlow(bot, sessions, streamManager, solanaPay) {
     if (!check.allowed) return ctx.reply(`⚠️ ${check.reason}`);
     db.markTrialClaimed(ctx.from.id, session.ca);
     const stream = db.createStream({
-      userId: ctx.from.id, ca: session.ca, tokenName: session.token.name, tokenSymbol: session.token.symbol,
-      rtmpsUrl: session.rtmpsUrl, streamKey: session.streamKey, mediaPath: session.mediaPath,
-      isTrial: true, durationSec: config.TRIAL_DURATION_SEC,
+      userId: ctx.from.id,
+      ca: session.ca,
+      tokenName: session.token.name,
+      tokenSymbol: session.token.symbol,
+      rtmpsUrl: session.rtmpsUrl,
+      streamKey: session.streamKey,
+      mediaPath: session.mediaPath,
+      isTrial: true,
+      durationSec: config.TRIAL_DURATION_SEC,
     });
     streamManager.startStream(stream.id);
     await ctx.reply('🎁 **1-Minute Trial Started** — check Pump.fun within 15 seconds.', { parse_mode: 'Markdown' });
@@ -105,9 +110,15 @@ function registerSetupFlow(bot, sessions, streamManager, solanaPay) {
     const session = sessions.get(ctx.from.id);
     if (!session?.rtmpsUrl || !session?.streamKey) return ctx.reply('Start setup first via /start.');
     const stream = db.createStream({
-      userId: ctx.from.id, ca: session.ca, tokenName: session.token.name, tokenSymbol: session.token.symbol,
-      rtmpsUrl: session.rtmpsUrl, streamKey: session.streamKey, mediaPath: session.mediaPath,
-      isTrial: false, durationSec: tier.hours * 3600,
+      userId: ctx.from.id,
+      ca: session.ca,
+      tokenName: session.token.name,
+      tokenSymbol: session.token.symbol,
+      rtmpsUrl: session.rtmpsUrl,
+      streamKey: session.streamKey,
+      mediaPath: session.mediaPath,
+      isTrial: false,
+      durationSec: tier.hours * 3600,
     });
     const inv = solanaPay.createPaymentInvoice({ userId: ctx.from.id, streamId: stream.id, tierKey });
     await ctx.reply(
@@ -128,13 +139,16 @@ function registerSetupFlow(bot, sessions, streamManager, solanaPay) {
       return ctx.reply('✅ Referral payout wallet updated.');
     }
     if (session.step === 'AWAITING_CA') {
-      const token = await scanToken(text);
+      const token = await scanPumpFunToken(text);
       if (token.error) return ctx.reply(`❌ ${token.error}`);
       session.ca = text;
       session.token = token;
       session.step = 'CONFIRMING_TOKEN';
       const kb = new InlineKeyboard().text('✅ Confirm Token', 'confirm_token').text('❌ Re-enter CA', 'reenter_ca');
-      return ctx.reply(`🪙 **${token.name} ($${token.symbol})**\nMCap: ${token.mcap}\nCA: \`${text}\``, { parse_mode: 'Markdown', reply_markup: kb });
+      return ctx.reply(
+        `🪙 **${token.name} ($${token.symbol})**\nStatus: ${token.status} | MCap: ${token.mcap}\nCA: \`${text}\``,
+        { parse_mode: 'Markdown', reply_markup: kb }
+      );
     }
     if (session.step === 'AWAITING_RTMPS_URL') {
       if (!text.startsWith('rtmp://') && !text.startsWith('rtmps://')) return ctx.reply('URL must start with rtmp:// or rtmps://.');
@@ -147,20 +161,3 @@ function registerSetupFlow(bot, sessions, streamManager, solanaPay) {
       session.step = 'SELECTING_PLAN';
       const kb = new InlineKeyboard()
         .text('⏱ 3 Hours — 2 SOL', 'buy_3h').row()
-        .text('⏱ 6 Hours — 4 SOL', 'buy_6h').row()
-        .text('⏱ 12 Hours — 8 SOL', 'buy_12h').row()
-        .text('⏱ 24 Hours — 15 SOL', 'buy_24h').row()
-        .text('🎁 Claim 1 Minute Trial', 'claim_trial');
-      return ctx.reply('Select a package or test with the 1-minute trial:', { reply_markup: kb });
-    }
-    if (session.step === 'AWAITING_SWAP_KEY' && session.targetStreamId) {
-      db.updateStreamKey(session.targetStreamId, text);
-      streamManager.startStream(session.targetStreamId);
-      session.step = 'IDLE';
-      return ctx.reply('🔑 Key updated and stream resumed.');
-    }
-    return next();
-  });
-}
-
-module.exports = { registerSetupFlow };
