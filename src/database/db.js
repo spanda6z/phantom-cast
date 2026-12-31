@@ -39,6 +39,7 @@ async function initDb(){
   "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'pending'",
   "UPDATE invoices SET status='pending' WHERE status='waiting'",
   "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS swept BOOLEAN NOT NULL DEFAULT FALSE",
+  "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS referral_credited BOOLEAN NOT NULL DEFAULT FALSE",
   "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS expires_at BIGINT NOT NULL DEFAULT 0",
   "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS created_at BIGINT NOT NULL DEFAULT 0",
   "DO $migration$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='streams' AND column_name='is_trial' AND data_type='integer') THEN ALTER TABLE streams ALTER COLUMN is_trial DROP DEFAULT; ALTER TABLE streams ALTER COLUMN is_trial TYPE BOOLEAN USING (is_trial<>0); ALTER TABLE streams ALTER COLUMN is_trial SET DEFAULT FALSE; END IF; END $migration$",
@@ -57,7 +58,7 @@ async function upsertUser(id,username){await q('INSERT INTO users(telegram_id,us
 async function bindReferrerIfNew(userId,referrerId){if(!referrerId||String(userId)===String(referrerId))return false;const r=await q('UPDATE users SET referrer_id=$2 WHERE telegram_id=$1 AND referrer_id IS NULL',[String(userId),String(referrerId)]);return r.rowCount===1;}
 async function getUser(id){const r=await q('SELECT * FROM users WHERE telegram_id=$1',[String(id)]);return r.rows[0]||null;}
 async function setPayoutWallet(id,w){await q('UPDATE users SET payout_wallet=$2 WHERE telegram_id=$1',[String(id),w]);}
-async function creditReferralReward(userId,amountSol){await q('UPDATE users SET claimable_sol=claimable_sol+$2 WHERE telegram_id=(SELECT referrer_id FROM users WHERE telegram_id=$1) AND referrer_id IS NOT NULL',[String(userId),Number(amountSol)*0.15]);}
+async function creditReferralReward(invoiceId,userId,amountSol){const c=await pool.connect();try{await c.query('BEGIN');const inv=await c.query('SELECT referral_credited FROM invoices WHERE id=$1 FOR UPDATE',[invoiceId]);if(!inv.rowCount||inv.rows[0].referral_credited){await c.query('COMMIT');return false;}await c.query('UPDATE users SET claimable_sol=claimable_sol+$2 WHERE telegram_id=(SELECT referrer_id FROM users WHERE telegram_id=$1) AND referrer_id IS NOT NULL',[String(userId),Number(amountSol)*0.15]);await c.query('UPDATE invoices SET referral_credited=TRUE WHERE id=$1',[invoiceId]);await c.query('COMMIT');return true;}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}}
 async function clearClaimableReferral(id){const c=await pool.connect();try{await c.query('BEGIN');const r=await c.query('SELECT claimable_sol FROM users WHERE telegram_id=$1 FOR UPDATE',[String(id)]);const n=Number(r.rows[0]?.claimable_sol||0);if(n>0)await c.query('UPDATE users SET claimable_sol=0 WHERE telegram_id=$1',[String(id)]);await c.query('COMMIT');return n;}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}}
 async function restoreClaimableReferral(id,amount){await q('UPDATE users SET claimable_sol=claimable_sol+$2 WHERE telegram_id=$1',[String(id),Number(amount)]);}
 async function canClaimTrial(id,ca){const r=await q('SELECT 1 FROM trial_claims WHERE user_id=$1 OR ca=$2',[String(id),ca]);return r.rowCount===0;}
