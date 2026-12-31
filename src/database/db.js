@@ -41,8 +41,8 @@ async function initDb(){
   "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS swept BOOLEAN NOT NULL DEFAULT FALSE",
   "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS expires_at BIGINT NOT NULL DEFAULT 0",
   "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS created_at BIGINT NOT NULL DEFAULT 0",
-  "DO $migration$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='streams' AND column_name='is_trial' AND data_type='integer') THEN ALTER TABLE streams ALTER COLUMN is_trial TYPE BOOLEAN USING (is_trial<>0); END IF; END $migration$",
-  "DO $migration$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='invoices' AND column_name='swept' AND data_type='integer') THEN ALTER TABLE invoices ALTER COLUMN swept TYPE BOOLEAN USING (swept<>0); END IF; END $migration$"
+  "DO $migration$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='streams' AND column_name='is_trial' AND data_type='integer') THEN ALTER TABLE streams ALTER COLUMN is_trial DROP DEFAULT; ALTER TABLE streams ALTER COLUMN is_trial TYPE BOOLEAN USING (is_trial<>0); ALTER TABLE streams ALTER COLUMN is_trial SET DEFAULT FALSE; END IF; END $migration$",
+  "DO $migration$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='invoices' AND column_name='swept' AND data_type='integer') THEN ALTER TABLE invoices ALTER COLUMN swept DROP DEFAULT; ALTER TABLE invoices ALTER COLUMN swept TYPE BOOLEAN USING (swept<>0); ALTER TABLE invoices ALTER COLUMN swept SET DEFAULT FALSE; END IF; END $migration$"
  ];
  for(const sql of migrations) await q(sql);
  await q(`CREATE TABLE IF NOT EXISTS trial_claims(user_id BIGINT NOT NULL REFERENCES users(telegram_id),ca TEXT NOT NULL,PRIMARY KEY(user_id,ca))`);
