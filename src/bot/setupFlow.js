@@ -3,7 +3,7 @@ const path = require('path');
 const { InlineKeyboard } = require('grammy');
 const config = require('../config');
 const db = require('../database/db');
-const { scanPumpFunToken, isValidSolanaAddress } = require('../services/tokenScanner');
+const { scanSolanaToken, isValidSolanaAddress } = require('../services/tokenScanner');
 const { normalizeVideo, createImageAudioLoop } = require('../services/mediaProcessor');
 
 const TMP_DIR = path.join(__dirname, '../../storage/uploads');
@@ -21,7 +21,7 @@ async function downloadTelegramFile(bot, fileId, ext) {
 function registerSetupFlow(bot, sessions, streamManager, solanaPay) {
   const beginCaPrompt = async (ctx) => {
     sessions.set(ctx.from.id, { step: 'AWAITING_CA', mediaPath: config.DEFAULT_VIDEO_PATH });
-    await ctx.reply('👇 Paste your Pump.fun Token Contract Address (CA):');
+    await ctx.reply('👇 Paste the Solana token contract address (CA) for the coin you want to stream:');
   };
 
   bot.callbackQuery('start_setup', async (ctx) => {
@@ -52,7 +52,7 @@ function registerSetupFlow(bot, sessions, streamManager, solanaPay) {
     if (!session) return;
     session.mediaPath = config.DEFAULT_VIDEO_PATH;
     session.step = 'AWAITING_RTMPS_URL';
-    await ctx.editMessageText('Paste your Pump.fun **RTMPS Server URL** (`rtmps://...`):', {
+    await ctx.editMessageText('Paste the destination platform's **RTMPS Server URL** (`rtmps://...`):', {
       parse_mode: 'Markdown',
     });
   });
@@ -93,7 +93,7 @@ function registerSetupFlow(bot, sessions, streamManager, solanaPay) {
       }
 
       session.step = 'AWAITING_RTMPS_URL';
-      await ctx.reply('✅ Media ready. Paste your **RTMPS Server URL**:', { parse_mode: 'Markdown' });
+      await ctx.reply('✅ Media ready. Paste the destination platform's **RTMPS Server URL**:', { parse_mode: 'Markdown' });
     } catch (err) {
       await ctx.reply(`Media processing failed: ${err.message}`);
     }
@@ -120,7 +120,7 @@ function registerSetupFlow(bot, sessions, streamManager, solanaPay) {
       durationSec: config.TRIAL_DURATION_SEC,
     });
     await streamManager.startStream(stream.id);
-    await ctx.reply('🎁 **1-Minute Trial Started** — check Pump.fun within 15 seconds.', {
+    await ctx.reply('🎁 **1-Minute Trial Started** — check your livestream destination within 15 seconds.', {
       parse_mode: 'Markdown',
     });
   });
@@ -169,7 +169,7 @@ function registerSetupFlow(bot, sessions, streamManager, solanaPay) {
     }
 
     if (session.step === 'AWAITING_CA') {
-      const token = await scanPumpFunToken(text);
+      const token = await scanSolanaToken(text);
       if (token.error) return ctx.reply(`❌ ${token.error}`);
       session.ca = text;
       session.token = token;
