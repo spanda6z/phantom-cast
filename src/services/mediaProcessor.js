@@ -1,0 +1,9 @@
+'use strict';
+const fs=require('fs/promises'), path=require('path'), {spawn}=require('child_process');
+const {UPLOAD_DIR,MAX_UPLOAD_BYTES}=require('../config');
+async function run(args){return new Promise((resolve,reject)=>{const p=spawn('ffmpeg',['-hide_banner','-loglevel','error','-y',...args]);let err='';p.stderr.on('data',d=>err+=d);p.on('error',reject);p.on('close',c=>c===0?resolve():reject(new Error(err||`ffmpeg exited ${c}`)));});}
+async function ensureInput(p){const s=await fs.stat(p);if(!s.isFile()||s.size>MAX_UPLOAD_BYTES)throw new Error('Media file is missing or exceeds 20MB.');}
+async function output(userId,ext){await fs.mkdir(UPLOAD_DIR,{recursive:true});return path.resolve(UPLOAD_DIR,`${userId}-${Date.now()}-${require('crypto').randomBytes(4).toString('hex')}.${ext}`);}
+async function normalizeVideo(inputPath,userId){await ensureInput(inputPath);const out=await output(userId,'mp4');await run(['-i',inputPath,'-vf','scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,fps=30','-r','30','-vsync','cfr','-c:v','libx264','-preset','veryfast','-pix_fmt','yuv420p','-c:a','aac','-b:a','128k','-ar','44100','-movflags','+faststart',out]);return out;}
+async function createImageAudioLoop(imagePath,audioPath,userId){await ensureInput(imagePath);await ensureInput(audioPath);const out=await output(userId,'mp4');await run(['-loop','1','-framerate','30','-i',imagePath,'-stream_loop','-1','-i',audioPath,'-vf','scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,fps=30','-r','30','-vsync','cfr','-c:v','libx264','-tune','stillimage','-pix_fmt','yuv420p','-c:a','aac','-b:a','128k','-shortest','-movflags','+faststart',out]);return out;}
+module.exports={normalizeVideo,createImageAudioLoop};
