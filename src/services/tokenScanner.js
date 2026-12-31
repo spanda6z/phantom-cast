@@ -26,7 +26,7 @@ async function scanSolanaToken(ca) {
   }
 
   const parsed = account.value?.data;
-  if (!parsed || typeof parsed !== 'object' || parsed.program !== 'spl-token' || parsed.parsed?.type !== 'mint') {
+  if (!parsed || typeof parsed !== 'object' || !['spl-token', 'spl-token-2022'].includes(parsed.program) || parsed.parsed?.type !== 'mint') {
     return { error: 'That address is not a recognised SPL or Token-2022 mint on Solana.' };
   }
 
