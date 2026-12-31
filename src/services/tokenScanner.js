@@ -9,7 +9,7 @@ async function scanPumpFunToken(input) {
  const urls=[`https://frontend-api-v3.pump.fun/coins/${mint}`,`https://api.dexscreener.com/latest/dex/tokens/${mint}`];
  let coin=null, pairs=[];
  for(let i=0;i<urls.length;i++){ try { const res=await fetch(urls[i],{signal:AbortSignal.timeout(8000)}); if(!res.ok) continue; const j=await res.json(); if(i===0 && j && (j.mint===mint || j.address===mint)) coin=j; if(i===1) pairs=j.pairs||[]; } catch {} }
- if(!coin && !pairs.length) throw new Error('Token is not currently verifiable through Pump.fun or DexScreener. Check the CA and try again.');
+ if(!coin && !pairs.some(p=>String(p.dexId||'').toLowerCase()==='pumpfun')) throw new Error('This mint could not be verified as a Pump.fun token.');
  const pair=pairs.filter(p=>p.chainId==='solana').sort((a,b)=>(Number(b.liquidity?.usd)||0)-(Number(a.liquidity?.usd)||0))[0];
  const migrated=Boolean(pair && pair.dexId && !String(pair.dexId).toLowerCase().includes('pump'));
  return {mint,name:coin?.name||pair?.baseToken?.name||'Solana Token',symbol:coin?.symbol||pair?.baseToken?.symbol||'TOKEN',status:migrated?'migrated':'bonding_curve',mcap:Number(coin?.usd_market_cap||pair?.marketCap||pair?.fdv||0)};

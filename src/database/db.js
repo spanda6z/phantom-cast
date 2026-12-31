@@ -18,6 +18,33 @@ async function initDb(){
  await q("UPDATE users SET banned=TRUE WHERE is_banned=1");
  await q(`CREATE TABLE IF NOT EXISTS streams(id SERIAL PRIMARY KEY,user_id BIGINT NOT NULL REFERENCES users(telegram_id),ca TEXT NOT NULL,token_name TEXT,token_symbol TEXT,rtmps_url TEXT NOT NULL,stream_key_enc TEXT NOT NULL,media_path TEXT,is_trial BOOLEAN NOT NULL DEFAULT FALSE,status TEXT NOT NULL,start_time BIGINT NOT NULL,end_time BIGINT NOT NULL,expiry_warned BOOLEAN NOT NULL DEFAULT FALSE,created_at BIGINT NOT NULL)`);
  await q(`CREATE TABLE IF NOT EXISTS invoices(id SERIAL PRIMARY KEY,user_id BIGINT NOT NULL REFERENCES users(telegram_id),stream_id INTEGER REFERENCES streams(id),tier_key TEXT NOT NULL,amount_sol DOUBLE PRECISION NOT NULL,received_sol DOUBLE PRECISION NOT NULL DEFAULT 0,deposit_pubkey TEXT UNIQUE NOT NULL,deposit_secret_enc TEXT NOT NULL,promo_code TEXT,bonus_sec INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'pending',swept BOOLEAN NOT NULL DEFAULT FALSE,expires_at BIGINT NOT NULL,created_at BIGINT NOT NULL)`);
+ const migrations=[
+  "ALTER TABLE streams ADD COLUMN IF NOT EXISTS token_name TEXT",
+  "ALTER TABLE streams ADD COLUMN IF NOT EXISTS token_symbol TEXT",
+  "ALTER TABLE streams ADD COLUMN IF NOT EXISTS rtmps_url TEXT",
+  "ALTER TABLE streams ADD COLUMN IF NOT EXISTS stream_key_enc TEXT",
+  "ALTER TABLE streams ADD COLUMN IF NOT EXISTS media_path TEXT",
+  "ALTER TABLE streams ADD COLUMN IF NOT EXISTS is_trial BOOLEAN NOT NULL DEFAULT FALSE",
+  "ALTER TABLE streams ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'paused'",
+  "ALTER TABLE streams ADD COLUMN IF NOT EXISTS start_time BIGINT NOT NULL DEFAULT 0",
+  "ALTER TABLE streams ADD COLUMN IF NOT EXISTS end_time BIGINT NOT NULL DEFAULT 0",
+  "ALTER TABLE streams ADD COLUMN IF NOT EXISTS expiry_warned BOOLEAN NOT NULL DEFAULT FALSE",
+  "ALTER TABLE streams ADD COLUMN IF NOT EXISTS created_at BIGINT NOT NULL DEFAULT 0",
+  "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS deposit_privkey_enc TEXT",
+  "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS received_sol DOUBLE PRECISION NOT NULL DEFAULT 0",
+  "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS deposit_secret_enc TEXT",
+  "UPDATE invoices SET deposit_secret_enc=COALESCE(deposit_secret_enc,deposit_privkey_enc) WHERE TRUE",
+  "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS promo_code TEXT",
+  "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS bonus_sec INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'pending'",
+  "UPDATE invoices SET status='pending' WHERE status='waiting'",
+  "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS swept BOOLEAN NOT NULL DEFAULT FALSE",
+  "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS expires_at BIGINT NOT NULL DEFAULT 0",
+  "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS created_at BIGINT NOT NULL DEFAULT 0",
+  "DO $ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='streams' AND column_name='is_trial' AND data_type='integer') THEN ALTER TABLE streams ALTER COLUMN is_trial TYPE BOOLEAN USING (is_trial<>0); END IF; END $",
+  "DO $ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='invoices' AND column_name='swept' AND data_type='integer') THEN ALTER TABLE invoices ALTER COLUMN swept TYPE BOOLEAN USING (swept<>0); END IF; END $"
+ ];
+ for(const sql of migrations) await q(sql);
  await q(`CREATE TABLE IF NOT EXISTS trial_claims(user_id BIGINT NOT NULL REFERENCES users(telegram_id),ca TEXT NOT NULL,PRIMARY KEY(user_id,ca))`);
  await q(`CREATE TABLE IF NOT EXISTS promo_codes(code TEXT PRIMARY KEY,discount_pct INTEGER NOT NULL DEFAULT 0,bonus_hours INTEGER NOT NULL DEFAULT 0,max_uses INTEGER,uses_count INTEGER NOT NULL DEFAULT 0,expires_at BIGINT,active BOOLEAN NOT NULL DEFAULT TRUE,created_at BIGINT NOT NULL)`);
  await q(`CREATE TABLE IF NOT EXISTS promo_redemptions(code TEXT REFERENCES promo_codes(code),user_id BIGINT REFERENCES users(telegram_id),invoice_id INTEGER REFERENCES invoices(id),redeemed_at BIGINT NOT NULL,PRIMARY KEY(code,user_id))`);
