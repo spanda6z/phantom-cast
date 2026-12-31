@@ -11,6 +11,7 @@ const ADMIN_IDS = new Set((process.env.ADMIN_IDS || '').split(',').map(x=>x.trim
 module.exports = {
  BOT_TOKEN: process.env.BOT_TOKEN, DATABASE_URL: process.env.DATABASE_URL,
  ENCRYPTION_KEY: process.env.ENCRYPTION_KEY, SOLANA_RPC: process.env.SOLANA_RPC,
+ SOLANA_RPC_FALLBACK: process.env.SOLANA_RPC_FALLBACK || 'https://api.mainnet-beta.solana.com',
  TREASURY_PUBKEY,
  PAYOUT_WALLET_PRIVKEY_BASE58: process.env.PAYOUT_WALLET_PRIVKEY_BASE58 || '',
  ADMIN_IDS, MIN_REF_WITHDRAW_SOL: Number(process.env.MIN_REF_WITHDRAW_SOL || 0.1),
