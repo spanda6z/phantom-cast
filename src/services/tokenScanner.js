@@ -2,7 +2,6 @@ const axios = require('axios');
 const { Connection, PublicKey } = require('@solana/web3.js');
 const config = require('../config');
 
-const PUMP_PROGRAM_ID = new PublicKey('6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P');
 const connection = new Connection(config.SOLANA_RPC, 'confirmed');
 
 function isValidSolanaAddress(address) {
@@ -14,62 +13,47 @@ function isValidSolanaAddress(address) {
   }
 }
 
-function deriveBondingCurvePda(mintAddress) {
-  const mint = new PublicKey(mintAddress);
-  const [bondingCurve] = PublicKey.findProgramAddressSync(
-    [Buffer.from('bonding-curve'), mint.toBuffer()],
-    PUMP_PROGRAM_ID
-  );
-  return bondingCurve;
-}
-
-async function hasPumpBondingCurve(ca) {
-  try {
-    const pda = deriveBondingCurvePda(ca);
-    const info = await connection.getAccountInfo(pda);
-    return Boolean(info && info.owner && info.owner.equals(PUMP_PROGRAM_ID));
-  } catch {
-    return false;
-  }
-}
-
-async function scanPumpFunToken(ca) {
+async function scanSolanaToken(ca) {
   if (!isValidSolanaAddress(ca)) {
-    return { error: 'Invalid Solana Contract Address format.' };
+    return { error: 'Invalid Solana token contract address.' };
   }
 
-  let apiCoin = null;
+  let account;
   try {
-    const res = await axios.get(`https://frontend-api-v3.pump.fun/coins/${ca}`, {
-      timeout: 5000,
-      headers: { 'User-Agent': 'PhantomCast/1.0', Accept: 'application/json' },
-    });
-    if (res.data && (res.data.mint === ca || res.data.name)) {
-      apiCoin = res.data;
-    }
+    account = await connection.getParsedAccountInfo(new PublicKey(ca));
+  } catch (error) {
+    return { error: 'Could not verify this Solana token on-chain. Please try again.' };
+  }
+
+  const parsed = account.value?.data;
+  if (!parsed || typeof parsed !== 'object' || parsed.program !== 'spl-token' || parsed.parsed?.type !== 'mint') {
+    return { error: 'That address is not a recognised SPL or Token-2022 mint on Solana.' };
+  }
+
+  let pair = null;
+  try {
+    const response = await axios.get('https://api.dexscreener.com/token-pairs/v1/solana/' + ca, { timeout: 7000 });
+    const pairs = Array.isArray(response.data) ? response.data : [];
+    pair = pairs.sort((a, b) => Number(b.liquidity?.usd || 0) - Number(a.liquidity?.usd || 0))[0] || null;
   } catch (_) {
-    // Pump.fun API may block or throttle VPS IPs; check on-chain PDA next.
+    // Token validation is on-chain; market metadata is optional.
   }
 
-  const onChainPump = await hasPumpBondingCurve(ca);
-  if (!apiCoin && !onChainPump) {
-    return { error: 'Not a verified Pump.fun token. Non-Pump.fun tokens are rejected.' };
-  }
-
-  const complete = Boolean(apiCoin?.complete);
+  const base = pair?.baseToken;
+  const name = base?.name || 'Solana Token';
+  const symbol = base?.symbol || (ca.slice(0, 4) + '…' + ca.slice(-4));
+  const price = pair?.priceUsd ? '$' + Number(pair.priceUsd).toPrecision(4) : 'Unavailable';
   return {
     ca,
-    name: apiCoin?.name || 'Pump.fun Token',
-    symbol: apiCoin?.symbol || 'PUMP',
-    mcap: apiCoin?.usd_market_cap
-      ? `$${Math.round(apiCoin.usd_market_cap).toLocaleString()}`
-      : complete
-        ? 'Graduated (Pump.fun)'
-        : 'Bonding Curve',
-    creator: apiCoin?.creator || 'Pump.fun Verified',
-    status: complete ? 'Graduated' : 'Bonding Curve',
-    bondingCurve: deriveBondingCurvePda(ca).toBase58(),
+    name,
+    symbol,
+    mcap: pair?.marketCap ? '$' + Math.round(pair.marketCap).toLocaleString() : 'Unavailable',
+    price,
+    creator: 'Solana',
+    status: pair?.dexId ? 'Listed on ' + pair.dexId : 'Solana token verified',
+    platform: pair?.dexId || 'Solana',
+    pairAddress: pair?.pairAddress || null,
   };
 }
 
-module.exports = { scanPumpFunToken, isValidSolanaAddress, deriveBondingCurvePda };
+module.exports = { scanSolanaToken, scanPumpFunToken: scanSolanaToken, isValidSolanaAddress };
