@@ -5,6 +5,15 @@ const pool=new Pool({connectionString:DATABASE_URL,ssl:/localhost|127\.0\.0\.1/.
 const q=(sql,args=[])=>pool.query(sql,args);
 async function initDb(){
  await q(`CREATE TABLE IF NOT EXISTS users(telegram_id BIGINT PRIMARY KEY,username TEXT,referrer_id BIGINT,payout_wallet TEXT,claimable_sol DOUBLE PRECISION NOT NULL DEFAULT 0,banned BOOLEAN NOT NULL DEFAULT FALSE,created_at BIGINT NOT NULL)`);
+ // Upgrade the earlier PhantomCast schema, which used users.user_id.
+ await q("ALTER TABLE users ADD COLUMN IF NOT EXISTS telegram_id BIGINT");
+ await q("ALTER TABLE users ADD COLUMN IF NOT EXISTS user_id BIGINT");
+ await q("UPDATE users SET telegram_id=COALESCE(telegram_id,user_id), user_id=COALESCE(user_id,telegram_id)");
+ await q("CREATE UNIQUE INDEX IF NOT EXISTS users_telegram_id_uidx ON users(telegram_id)");
+ await q("ALTER TABLE users ADD COLUMN IF NOT EXISTS claimable_sol DOUBLE PRECISION NOT NULL DEFAULT 0");
+ await q("ALTER TABLE users ADD COLUMN IF NOT EXISTS banned BOOLEAN NOT NULL DEFAULT FALSE");
+ await q("UPDATE users SET claimable_sol=COALESCE(NULLIF(claimable_sol,0),ref_balance_sol,0) WHERE TRUE");
+ await q("UPDATE users SET banned=TRUE WHERE is_banned=1");
  await q(`CREATE TABLE IF NOT EXISTS streams(id SERIAL PRIMARY KEY,user_id BIGINT NOT NULL REFERENCES users(telegram_id),ca TEXT NOT NULL,token_name TEXT,token_symbol TEXT,rtmps_url TEXT NOT NULL,stream_key_enc TEXT NOT NULL,media_path TEXT,is_trial BOOLEAN NOT NULL DEFAULT FALSE,status TEXT NOT NULL,start_time BIGINT NOT NULL,end_time BIGINT NOT NULL,expiry_warned BOOLEAN NOT NULL DEFAULT FALSE,created_at BIGINT NOT NULL)`);
  await q(`CREATE TABLE IF NOT EXISTS invoices(id SERIAL PRIMARY KEY,user_id BIGINT NOT NULL REFERENCES users(telegram_id),stream_id INTEGER REFERENCES streams(id),tier_key TEXT NOT NULL,amount_sol DOUBLE PRECISION NOT NULL,received_sol DOUBLE PRECISION NOT NULL DEFAULT 0,deposit_pubkey TEXT UNIQUE NOT NULL,deposit_secret_enc TEXT NOT NULL,promo_code TEXT,bonus_sec INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'pending',swept BOOLEAN NOT NULL DEFAULT FALSE,expires_at BIGINT NOT NULL,created_at BIGINT NOT NULL)`);
  await q(`CREATE TABLE IF NOT EXISTS trial_claims(user_id BIGINT NOT NULL REFERENCES users(telegram_id),ca TEXT NOT NULL,PRIMARY KEY(user_id,ca))`);
@@ -13,7 +22,7 @@ async function initDb(){
  await q('CREATE INDEX IF NOT EXISTS streams_status_end_idx ON streams(status,end_time)');
  await q('CREATE INDEX IF NOT EXISTS invoices_status_exp_idx ON invoices(status,expires_at)');
 }
-async function upsertUser(id,username){await q('INSERT INTO users(telegram_id,username,created_at) VALUES($1,$2,$3) ON CONFLICT(telegram_id) DO UPDATE SET username=COALESCE(EXCLUDED.username,users.username)',[String(id),username||null,Math.floor(Date.now()/1000)]);}
+async function upsertUser(id,username){await q('INSERT INTO users(telegram_id,user_id,username,created_at) VALUES($1,$1,$2,$3) ON CONFLICT(telegram_id) DO UPDATE SET username=COALESCE(EXCLUDED.username,users.username)',[String(id),username||null,Math.floor(Date.now()/1000)]);}
 async function bindReferrerIfNew(userId,referrerId){if(!referrerId||String(userId)===String(referrerId))return false;const r=await q('UPDATE users SET referrer_id=$2 WHERE telegram_id=$1 AND referrer_id IS NULL',[String(userId),String(referrerId)]);return r.rowCount===1;}
 async function getUser(id){const r=await q('SELECT * FROM users WHERE telegram_id=$1',[String(id)]);return r.rows[0]||null;}
 async function setPayoutWallet(id,w){await q('UPDATE users SET payout_wallet=$2 WHERE telegram_id=$1',[String(id),w]);}
