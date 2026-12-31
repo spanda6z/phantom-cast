@@ -10,6 +10,8 @@ async function initDb(){
  await q("ALTER TABLE users ADD COLUMN IF NOT EXISTS user_id BIGINT");
  await q("UPDATE users SET telegram_id=COALESCE(telegram_id,user_id), user_id=COALESCE(user_id,telegram_id)");
  await q("CREATE UNIQUE INDEX IF NOT EXISTS users_telegram_id_uidx ON users(telegram_id)");
+ await q("ALTER TABLE users ADD COLUMN IF NOT EXISTS ref_balance_sol DOUBLE PRECISION DEFAULT 0");
+ await q("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_banned INTEGER DEFAULT 0");
  await q("ALTER TABLE users ADD COLUMN IF NOT EXISTS claimable_sol DOUBLE PRECISION NOT NULL DEFAULT 0");
  await q("ALTER TABLE users ADD COLUMN IF NOT EXISTS banned BOOLEAN NOT NULL DEFAULT FALSE");
  await q("UPDATE users SET claimable_sol=COALESCE(NULLIF(claimable_sol,0),ref_balance_sol,0) WHERE TRUE");
