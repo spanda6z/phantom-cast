@@ -52,7 +52,7 @@ function registerSetupFlow(bot, sessions, streamManager, solanaPay) {
     if (!session) return;
     session.mediaPath = config.DEFAULT_VIDEO_PATH;
     session.step = 'AWAITING_RTMPS_URL';
-    await ctx.editMessageText('Paste the destination platform's **RTMPS Server URL** (`rtmps://...`):', {
+    await ctx.editMessageText("Paste the destination platform's **RTMPS Server URL** (`rtmps://...`):", {
       parse_mode: 'Markdown',
     });
   });
@@ -93,7 +93,7 @@ function registerSetupFlow(bot, sessions, streamManager, solanaPay) {
       }
 
       session.step = 'AWAITING_RTMPS_URL';
-      await ctx.reply('✅ Media ready. Paste the destination platform's **RTMPS Server URL**:', { parse_mode: 'Markdown' });
+      await ctx.reply("✅ Media ready. Paste the destination platform's **RTMPS Server URL**:", { parse_mode: 'Markdown' });
     } catch (err) {
       await ctx.reply(`Media processing failed: ${err.message}`);
     }
