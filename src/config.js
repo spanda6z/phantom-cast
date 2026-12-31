@@ -1,15 +1,17 @@
 'use strict';
 require('dotenv').config();
-const required = ['BOT_TOKEN','DATABASE_URL','ENCRYPTION_KEY','SOLANA_RPC','TREASURY_PUBKEY'];
+const required = ['BOT_TOKEN','DATABASE_URL','ENCRYPTION_KEY','SOLANA_RPC'];
+const TREASURY_PUBKEY = process.env.TREASURY_PUBKEY || process.env.TREASURY_WALLET;
+if (!TREASURY_PUBKEY) throw new Error('Missing required environment variable: TREASURY_PUBKEY (or legacy TREASURY_WALLET)');
 for (const k of required) if (!process.env[k]) throw new Error(`Missing required environment variable: ${k}`);
 const { PublicKey } = require('@solana/web3.js');
-new PublicKey(process.env.TREASURY_PUBKEY);
+new PublicKey(TREASURY_PUBKEY);
 if (Buffer.byteLength(process.env.ENCRYPTION_KEY) < 16) throw new Error('ENCRYPTION_KEY must contain at least 16 bytes of entropy');
 const ADMIN_IDS = new Set((process.env.ADMIN_IDS || '').split(',').map(x=>x.trim()).filter(Boolean));
 module.exports = {
  BOT_TOKEN: process.env.BOT_TOKEN, DATABASE_URL: process.env.DATABASE_URL,
  ENCRYPTION_KEY: process.env.ENCRYPTION_KEY, SOLANA_RPC: process.env.SOLANA_RPC,
- TREASURY_PUBKEY: process.env.TREASURY_PUBKEY,
+ TREASURY_PUBKEY,
  PAYOUT_WALLET_PRIVKEY_BASE58: process.env.PAYOUT_WALLET_PRIVKEY_BASE58 || '',
  ADMIN_IDS, MIN_REF_WITHDRAW_SOL: Number(process.env.MIN_REF_WITHDRAW_SOL || 0.1),
  DOCUMENTARY_URL: process.env.DOCUMENTARY_URL || '',
