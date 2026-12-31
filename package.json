@@ -1,7 +1,7 @@
 {
   "name": "phantomcast-bot",
   "version": "1.0.0",
-  "description": "PhantomCast — 24/7 cloud RTMPS livestream bot for Pump.fun token developers on Solana",
+  "description": "PhantomCast — 24/7 cloud RTMPS livestream bot for Solana token developers",
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
@@ -23,7 +23,7 @@
     "telegram-bot",
     "grammy",
     "solana",
-    "pumpfun",
+    "solana-token",
     "ffmpeg",
     "rtmps",
     "livestream"
