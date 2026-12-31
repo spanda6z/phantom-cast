@@ -60,7 +60,7 @@ function registerInfoMenus(bot, sessions, db) {
     await ctx.answerCallbackQuery();
     const kb = new InlineKeyboard()
       .text('🚀 Launch With Custom Media', 'start_setup').row()
-      .text('📈 Launch With Live Chart', 'start_chart_setup').row()
+      .text('⬅️ Back to Main Menu', 'back_main').row()
       .text('⬅️ Back to Main Menu', 'back_main');
     const caption = '🎥 **SUPPORTED STREAM CONTENT MODES**\\n\\n' +
       'Choose what plays on your livestream after the destination platform connects.\\n\\n' +
