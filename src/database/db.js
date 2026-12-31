@@ -46,6 +46,8 @@ async function initDb(){
  ];
  for(const sql of migrations) await q(sql);
  await q(`CREATE TABLE IF NOT EXISTS trial_claims(user_id BIGINT NOT NULL REFERENCES users(telegram_id),ca TEXT NOT NULL,PRIMARY KEY(user_id,ca))`);
+ await q('CREATE UNIQUE INDEX IF NOT EXISTS trial_claims_user_uidx ON trial_claims(user_id)');
+ await q('CREATE UNIQUE INDEX IF NOT EXISTS trial_claims_ca_uidx ON trial_claims(ca)');
  await q(`CREATE TABLE IF NOT EXISTS promo_codes(code TEXT PRIMARY KEY,discount_pct INTEGER NOT NULL DEFAULT 0,bonus_hours INTEGER NOT NULL DEFAULT 0,max_uses INTEGER,uses_count INTEGER NOT NULL DEFAULT 0,expires_at BIGINT,active BOOLEAN NOT NULL DEFAULT TRUE,created_at BIGINT NOT NULL)`);
  await q(`CREATE TABLE IF NOT EXISTS promo_redemptions(code TEXT REFERENCES promo_codes(code),user_id BIGINT REFERENCES users(telegram_id),invoice_id INTEGER REFERENCES invoices(id),redeemed_at BIGINT NOT NULL,PRIMARY KEY(code,user_id))`);
  await q('CREATE INDEX IF NOT EXISTS streams_status_end_idx ON streams(status,end_time)');
@@ -58,7 +60,7 @@ async function setPayoutWallet(id,w){await q('UPDATE users SET payout_wallet=$2 
 async function creditReferralReward(userId,amountSol){await q('UPDATE users SET claimable_sol=claimable_sol+$2 WHERE telegram_id=(SELECT referrer_id FROM users WHERE telegram_id=$1) AND referrer_id IS NOT NULL',[String(userId),Number(amountSol)*0.15]);}
 async function clearClaimableReferral(id){const c=await pool.connect();try{await c.query('BEGIN');const r=await c.query('SELECT claimable_sol FROM users WHERE telegram_id=$1 FOR UPDATE',[String(id)]);const n=Number(r.rows[0]?.claimable_sol||0);if(n>0)await c.query('UPDATE users SET claimable_sol=0 WHERE telegram_id=$1',[String(id)]);await c.query('COMMIT');return n;}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}}
 async function restoreClaimableReferral(id,amount){await q('UPDATE users SET claimable_sol=claimable_sol+$2 WHERE telegram_id=$1',[String(id),Number(amount)]);}
-async function canClaimTrial(id,ca){const r=await q('SELECT 1 FROM trial_claims WHERE user_id=$1 AND ca=$2',[String(id),ca]);return r.rowCount===0;}
+async function canClaimTrial(id,ca){const r=await q('SELECT 1 FROM trial_claims WHERE user_id=$1 OR ca=$2',[String(id),ca]);return r.rowCount===0;}
 async function markTrialClaimed(id,ca){try{await q('INSERT INTO trial_claims(user_id,ca) VALUES($1,$2)',[String(id),ca]);return true;}catch(e){if(e.code==='23505')return false;throw e;}}
 async function validatePromoCode(code,userId){const r=await q(`SELECT p.* FROM promo_codes p WHERE p.code=$1 AND p.active=TRUE AND (p.expires_at IS NULL OR p.expires_at>$2) AND (p.max_uses IS NULL OR p.uses_count<p.max_uses) AND NOT EXISTS(SELECT 1 FROM promo_redemptions x WHERE x.code=p.code AND x.user_id=$3)`,[code.toUpperCase(),Math.floor(Date.now()/1000),String(userId)]);return r.rows[0]||null;}
 async function recordPromoRedemption(code,userId,invoiceId){const c=await pool.connect();try{await c.query('BEGIN');const r=await c.query('UPDATE promo_codes SET uses_count=uses_count+1 WHERE code=$1 AND active=TRUE AND (max_uses IS NULL OR uses_count<max_uses) RETURNING code',[code]);if(!r.rowCount)throw new Error('Promo code no longer available');await c.query('INSERT INTO promo_redemptions(code,user_id,invoice_id,redeemed_at) VALUES($1,$2,$3,$4)',[code,String(userId),invoiceId,Math.floor(Date.now()/1000)]);await c.query('COMMIT');}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}}
