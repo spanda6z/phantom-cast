@@ -10,6 +10,31 @@ async function initDb(){
  await q(`CREATE TABLE IF NOT EXISTS trial_claims(user_id BIGINT NOT NULL REFERENCES users(telegram_id),ca TEXT NOT NULL,PRIMARY KEY(user_id,ca))`);
  await q(`CREATE TABLE IF NOT EXISTS promo_codes(code TEXT PRIMARY KEY,discount_pct INTEGER NOT NULL DEFAULT 0,bonus_hours INTEGER NOT NULL DEFAULT 0,max_uses INTEGER,uses_count INTEGER NOT NULL DEFAULT 0,expires_at BIGINT,active BOOLEAN NOT NULL DEFAULT TRUE,created_at BIGINT NOT NULL)`);
  await q(`CREATE TABLE IF NOT EXISTS promo_redemptions(code TEXT REFERENCES promo_codes(code),user_id BIGINT REFERENCES users(telegram_id),invoice_id INTEGER REFERENCES invoices(id),redeemed_at BIGINT NOT NULL,PRIMARY KEY(code,user_id))`);
+ const migrations=[
+  "ALTER TABLE users ADD COLUMN IF NOT EXISTS username TEXT",
+  "ALTER TABLE users ADD COLUMN IF NOT EXISTS referrer_id BIGINT",
+  "ALTER TABLE users ADD COLUMN IF NOT EXISTS payout_wallet TEXT",
+  "ALTER TABLE users ADD COLUMN IF NOT EXISTS claimable_sol DOUBLE PRECISION NOT NULL DEFAULT 0",
+  "ALTER TABLE users ADD COLUMN IF NOT EXISTS banned BOOLEAN NOT NULL DEFAULT FALSE",
+  "ALTER TABLE streams ADD COLUMN IF NOT EXISTS token_name TEXT",
+  "ALTER TABLE streams ADD COLUMN IF NOT EXISTS token_symbol TEXT",
+  "ALTER TABLE streams ADD COLUMN IF NOT EXISTS rtmps_url TEXT",
+  "ALTER TABLE streams ADD COLUMN IF NOT EXISTS stream_key_enc TEXT",
+  "ALTER TABLE streams ADD COLUMN IF NOT EXISTS media_path TEXT",
+  "ALTER TABLE streams ADD COLUMN IF NOT EXISTS is_trial BOOLEAN NOT NULL DEFAULT FALSE",
+  "ALTER TABLE streams ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'paused'",
+  "ALTER TABLE streams ADD COLUMN IF NOT EXISTS start_time BIGINT NOT NULL DEFAULT 0",
+  "ALTER TABLE streams ADD COLUMN IF NOT EXISTS end_time BIGINT NOT NULL DEFAULT 0",
+  "ALTER TABLE streams ADD COLUMN IF NOT EXISTS expiry_warned BOOLEAN NOT NULL DEFAULT FALSE",
+  "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS received_sol DOUBLE PRECISION NOT NULL DEFAULT 0",
+  "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS deposit_secret_enc TEXT",
+  "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS promo_code TEXT",
+  "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS bonus_sec INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'pending'",
+  "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS swept BOOLEAN NOT NULL DEFAULT FALSE",
+  "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS expires_at BIGINT NOT NULL DEFAULT 0"
+ ];
+ for(const sql of migrations) await q(sql);
  await q('CREATE INDEX IF NOT EXISTS streams_status_end_idx ON streams(status,end_time)');
  await q('CREATE INDEX IF NOT EXISTS invoices_status_exp_idx ON invoices(status,expires_at)');
 }
