@@ -1,10 +1,11 @@
 'use strict';
 const { PublicKey, Connection }=require('@solana/web3.js');
-const { SOLANA_RPC }=require('../config');
-const connection=new Connection(SOLANA_RPC,'confirmed');
+const { SOLANA_RPC, SOLANA_RPC_FALLBACK }=require('../config');
+const rpcUrls=[...new Set([SOLANA_RPC,SOLANA_RPC_FALLBACK].filter(Boolean))];
+async function getMintInfo(mint){let lastError;for(const url of rpcUrls){try{return await new Connection(url,'confirmed').getParsedAccountInfo(new PublicKey(mint),'confirmed');}catch(e){lastError=e;}}const status=String(lastError?.message||'').match(/\b(401|403)\b/)?.[1];if(status)throw new Error(`Solana RPC returned HTTP ${status} Unauthorized/Forbidden. Check SOLANA_RPC credentials or configure SOLANA_RPC_FALLBACK.`);throw new Error(`Could not reach Solana RPC: ${lastError?.message||'unknown error'}`);}
 async function scanPumpFunToken(input) {
  let mint; try { mint=new PublicKey(String(input).trim()).toBase58(); } catch { throw new Error('That is not a valid Solana mint address.'); }
- const info=await connection.getParsedAccountInfo(new PublicKey(mint),'confirmed');
+ const info=await getMintInfo(mint);
  if(!info.value || !info.value.owner.equals(new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA')) && !info.value.owner.equals(new PublicKey('TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'))) throw new Error('Mint is not an SPL Token or Token-2022 mint.');
  const urls=[`https://frontend-api-v3.pump.fun/coins/${mint}`,`https://api.dexscreener.com/latest/dex/tokens/${mint}`];
  let coin=null, pairs=[];
